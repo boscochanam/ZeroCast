@@ -17,6 +17,7 @@
 
 #include "AudioEngine.h"
 #include "Calibration.h"
+#include "MusicLevel.h"
 
 // ---------------------------------------------------------------------------
 // D3D11 boilerplate (adapted from the Dear ImGui example)
@@ -205,6 +206,11 @@ struct App {
     calib::EndpointFormat micFormat;
     std::wstring micInfoFor;
     double micInfoTime = -10;
+
+    // ---- music level (other apps on the headphone device) ----
+    MusicLevel music;
+    float musicPct = 100.f;
+    double musicTime = -10;
 
     static constexpr int kFirstFixedBuffer = 2; // entries before this are ASIO-only
     static constexpr int kWasapiDefaultBuffer = 3; // 32 frames
@@ -503,7 +509,25 @@ struct App {
         ImGui::EndDisabled();
         ImGui::TextDisabled("Boost now: +%.1f dB  |  -1 dBFS ceiling: %s", engine.meters.boostGainDb.load(kRelaxed),
                             lim < -0.1f ? "catching peaks" : "idle");
-        Slider("Headphone volume", p.outputGainDb, -60.f, 6.f, "%+.1f dB");
+        Slider("Voice level", p.outputGainDb, -40.f, 18.f, "%+.1f dB");
+        ImGui::SameLine();
+        HelpMarker("Your voice in the headphones. Above 0 dB it pushes into the -1 dBFS ceiling: louder, never "
+                   "clipping, but the loudest notes get flattened. If it's still too quiet, lower Music level below "
+                   "instead and raise the Windows volume.");
+        {
+            const bool changed = ImGui::SliderFloat("Music level", &musicPct, 0.f, 100.f, "%.0f%%");
+            ImGui::SameLine();
+            HelpMarker("Turns every other app on the headphone device down (Windows per-app mixer), so you can raise "
+                       "the Windows volume for your voice without the backing track getting louder too. Your apps' "
+                       "own levels come back when this is at 100% or the app closes.");
+            const double now = ImGui::GetTime();
+            if (changed || now - musicTime > 1.0) { // also catches apps that start playing later
+                const std::wstring ep = engine.exclusive() && outDev >= 0 ? devs[outDev].endpointId : std::wstring{};
+                music.apply(ep, musicPct / 100.f);
+                musicTime = now;
+            }
+            if (musicPct < 99.9f) ImGui::TextDisabled("Turning down %d other app(s).", music.sessions());
+        }
         Check("Mute  (M)", p.mute);
         ImGui::SameLine();
         Check("Test tone", p.testTone);
@@ -695,7 +719,7 @@ struct App {
             Slider("Leveler mix", p.vC1Mix, 0.f, 1.f, "%.2f");
             Slider("Peak threshold", p.vC2ThreshDb, -40.f, 0.f, "%.0f dB");
             Slider("Peak ratio", p.vC2Ratio, 2.f, 20.f, "%.1f : 1");
-            Slider("Makeup", p.vMakeupDb, 0.f, 30.f, "%+.1f dB");
+            Slider("Makeup", p.vMakeupDb, 0.f, 36.f, "%+.1f dB");
             Check("Soft clipper", p.vClipOn);
             Slider("Clipper knee", p.vClipKneeDb, -12.f, -1.f, "%.1f dB");
             ImGui::TreePop();

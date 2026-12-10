@@ -73,6 +73,12 @@ The preset is saved as `vocal_preset.ini` next to the exe. The app also warns wh
 - Windows enhancements are on
 - something (such as Discord's auto input sensitivity or AGC) moves the mic level after calibration
 
+**Voice too quiet against the music?** Calibration aims your belt at about −10 dBFS RMS, close to a mastered track.
+After that, use **Music level**, which turns other apps down in the Windows per-app mixer, and raise the Windows
+volume. This lifts your voice without the track getting louder. **Voice level** goes up to +18 dB, and the −1 dBFS
+ceiling still holds. Other apps' volumes come back when Music level is at 100 % or the app closes. If the app crashes,
+reset them in the Windows volume mixer.
+
 **Latency floor with a SoloCast:** its USB driver fixes the shared-mode engine period at 10 ms (IAudioClient3 reports
 min = max), so the mic can only go lower in exclusive mode, which isn't possible while Discord holds it. The headphone adapter
 allows 7 ms. The status line shows each driver's minimum.

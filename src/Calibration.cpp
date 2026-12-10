@@ -203,12 +203,14 @@ dsp::VocalSettings derive(float N, float S, float B, float Bp, float hpfHz) {
     const float red1 = std::max(0.f, B - s.c1ThreshDb) * (1.f - 1.f / s.c1Ratio);
     const float B1 = B - red1, Bp1 = Bp - red1;
     // Stage 2 only touches the belt's transients.
-    s.c2ThreshDb = Bp1 - 5.f;
-    s.c2Ratio = 6.f;
-    const float Bp2 = Bp1 - 5.f * (1.f - 1.f / s.c2Ratio);
-    // Makeup: belt RMS to about -14 dBFS, belt peaks to at most -2 dBFS
-    // (the clipper knee at -6 dBFS rounds them off on the way).
-    s.makeupDb = std::clamp(std::min(-14.f - B1, -2.f - Bp2), 0.f, 30.f);
+    s.c2ThreshDb = Bp1 - 6.f;
+    s.c2Ratio = 8.f;
+    const float Bp2 = Bp1 - 6.f * (1.f - 1.f / s.c2Ratio);
+    // Makeup: the voice has to sit on top of a mastered backing track (~-9
+    // dBFS RMS), so aim the belt RMS at -10 dBFS. Belt transients may reach
+    // +2 dBFS before the tanh clipper (knee -6, asymptote 0), which rounds
+    // them off softly; the -1 dBFS ceiling catches the rest.
+    s.makeupDb = std::clamp(std::min(-10.f - B1, 2.f - Bp2), 0.f, 36.f);
     s.scHpfHz = 140.f;
     return s;
 }
