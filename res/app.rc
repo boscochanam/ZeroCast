@@ -20,12 +20,12 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName",      "Bosco Chanam"
-      VALUE "FileDescription",  "Low Latency Karaoke"
+      VALUE "FileDescription",  "ZeroCast low-latency vocal monitor"
       VALUE "FileVersion",      APP_VERSION_STR
-      VALUE "InternalName",     "LowLatencyKaraoke"
+      VALUE "InternalName",     "ZeroCast"
       VALUE "LegalCopyright",   "Copyright (c) 2026 Bosco Chanam. MIT License."
-      VALUE "OriginalFilename", "LowLatencyKaraoke.exe"
-      VALUE "ProductName",      "Low Latency Karaoke"
+      VALUE "OriginalFilename", "ZeroCast.exe"
+      VALUE "ProductName",      "ZeroCast"
       VALUE "ProductVersion",   APP_VERSION_STR
     END
   END

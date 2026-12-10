@@ -10,4 +10,4 @@ if errorlevel 1 (
 "%CMAKE%" -S "%~dp0." -B "%~dp0build" -G "Visual Studio 16 2019" -A x64 || exit /b 1
 "%CMAKE%" --build "%~dp0build" --config Release --parallel || exit /b 1
 echo.
-echo Built: %~dp0build\Release\LowLatencyKaraoke.exe
+echo Built: %~dp0build\Release\ZeroCast.exe

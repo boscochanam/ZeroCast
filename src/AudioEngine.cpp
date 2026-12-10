@@ -189,7 +189,7 @@ bool AudioEngine::startRtAudio(const StreamConfig& cfg) {
     // native buffers are per channel anyway.
     opt.flags = RTAUDIO_NONINTERLEAVED | RTAUDIO_SCHEDULE_REALTIME | RTAUDIO_MINIMIZE_LATENCY;
     opt.numberOfBuffers = 2;
-    opt.streamName = "LowLatencyKaraoke";
+    opt.streamName = "ZeroCast";
 
     unsigned frames = cfg.bufferFrames;
     if (rt_->openStream(&op, &ip, RTAUDIO_FLOAT32, cfg.sampleRate, &frames, &AudioEngine::rtCallback, this, &opt)

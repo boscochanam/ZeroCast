@@ -1,4 +1,4 @@
-// Low Latency Karaoke – mic -> effects -> headphones with the smallest
+// ZeroCast – mic -> effects -> headphones with the smallest
 // possible buffer. This file owns only the Win32 window, the D3D11 device and
 // the frame loop; the UI lives in ui/ and the audio path in AudioEngine,
 // which never waits on this thread.
@@ -137,10 +137,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     const UINT startDpi = (UINT)(monitorDpi * 96.f + 0.5f);
 
     WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, WndProc, 0, 0, hInst, LoadIconW(hInst, MAKEINTRESOURCEW(1)), LoadCursor(nullptr, IDC_ARROW),
-                      nullptr, nullptr, L"LowLatencyKaraoke", LoadIconW(hInst, MAKEINTRESOURCEW(1))};
+                      nullptr, nullptr, L"ZeroCast", LoadIconW(hInst, MAKEINTRESOURCEW(1))};
     RegisterClassExW(&wc);
     const SIZE sz = OuterSize(kDefaultW, kDefaultH, startDpi);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Low Latency Karaoke", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"ZeroCast", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
                               CW_USEDEFAULT, sz.cx, sz.cy, nullptr, nullptr, hInst, nullptr);
     theme::ApplyDarkTitleBar(hwnd); // before the first paint so the caption never flashes white
     if (!CreateDeviceD3D(hwnd)) {

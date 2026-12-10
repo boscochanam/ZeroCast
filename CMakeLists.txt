@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(LowLatencyKaraoke VERSION 1.0.0 LANGUAGES C CXX RC)
+project(ZeroCast VERSION 1.0.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +46,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 
 # ---- App ---------------------------------------------------------------------
-add_executable(LowLatencyKaraoke WIN32
+add_executable(ZeroCast WIN32
   src/main.cpp
   src/AudioEngine.cpp
   src/WasapiExclusive.cpp
@@ -57,11 +57,11 @@ add_executable(LowLatencyKaraoke WIN32
   src/ui/views.cpp
   src/ui/pitch.cpp
   res/app.rc)
-target_link_libraries(LowLatencyKaraoke PRIVATE rtaudio imgui d3d11 dxgi avrt ole32 dwmapi)
-target_compile_definitions(LowLatencyKaraoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_link_libraries(ZeroCast PRIVATE rtaudio imgui d3d11 dxgi avrt ole32 dwmapi)
+target_compile_definitions(ZeroCast PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
 if(MSVC)
   # Fast float math, full optimisation, whole-program optimisation.
-  target_compile_options(LowLatencyKaraoke PRIVATE /W4 /permissive- /fp:fast $<$<CONFIG:Release>:/O2 /Oi /Ot /GL>)
-  target_link_options(LowLatencyKaraoke PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
+  target_compile_options(ZeroCast PRIVATE /W4 /permissive- /fp:fast $<$<CONFIG:Release>:/O2 /Oi /Ot /GL>)
+  target_link_options(ZeroCast PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
 endif()

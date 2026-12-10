@@ -442,7 +442,7 @@ std::wstring presetPath() {
 bool savePreset(const Preset& p) {
     std::ofstream f(presetPath());
     if (!f) return false;
-    f << "# Low Latency Karaoke vocal preset (written by calibration)\n";
+    f << "# ZeroCast vocal preset (written by calibration)\n";
 #define W(k) f << #k << '=' << p.settings.k << '\n';
     PRESET_FIELDS(W)
 #undef W
