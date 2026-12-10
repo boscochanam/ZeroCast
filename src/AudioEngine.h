@@ -150,6 +150,15 @@ public:
     std::vector<float> takeRecording();
     void cancelRecording();
 
+    // Live mic tap for UI analysis (pitch): the audio thread copies raw mic
+    // samples (before Mic gain) into a fixed ring each block - wait-free, no
+    // locks, no added latency. Copies the newest `n` samples (n <= kTapSize/2)
+    // into `dst`; returns false if fewer are available yet or the copy was
+    // overrun. UI thread only.
+    static constexpr size_t kTapSize = 8192; // power of two
+    bool readMicTap(float* dst, size_t n) const;
+    uint64_t micTapPosition() const { return tapWrite_.load(std::memory_order_acquire); }
+
     Params params;
     Meters meters;
 
@@ -196,6 +205,9 @@ private:
     std::atomic<int> recState_{kRecIdle};
     std::atomic<size_t> recPos_{0};
     std::vector<float> recBuf_;
+
+    float tap_[kTapSize] = {};
+    std::atomic<uint64_t> tapWrite_{0}; // total samples written
 
     enum { kLtIdle = 0, kLtRequested, kLtRunning };
     std::atomic<int> ltState_{kLtIdle};

@@ -332,6 +332,13 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
     }
     storeMax(meters.inPeak, inPk);
 
+    // ---- mic tap for UI pitch analysis (raw, before Mic gain) --------------
+    {
+        const uint64_t w = tapWrite_.load(kRelaxed);
+        for (unsigned k = 0; k < n; ++k) tap_[(w + k) & (kTapSize - 1)] = in[k];
+        tapWrite_.store(w + n, std::memory_order_release);
+    }
+
     // ---- calibration recorder (raw, before Mic gain) -----------------------
     const int rs = recState_.load(std::memory_order_acquire);
     if (rs == kRecCancel) {
@@ -490,4 +497,14 @@ bool AudioEngine::runLatencyTest(const float* in, float* outL, float* outR, unsi
     }
     if (done) ltState_.store(kLtIdle, std::memory_order_release);
     return true;
+}
+
+bool AudioEngine::readMicTap(float* dst, size_t n) const {
+    if (n == 0 || n > kTapSize / 2) return false;
+    const uint64_t w = tapWrite_.load(std::memory_order_acquire);
+    if (w < n) return false;
+    const uint64_t start = w - n;
+    for (size_t k = 0; k < n; ++k) dst[k] = tap_[(start + k) & (kTapSize - 1)];
+    // If the writer lapped the region we copied, the data may be torn.
+    return tapWrite_.load(std::memory_order_acquire) - start <= kTapSize;
 }

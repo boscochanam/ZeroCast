@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(LowLatencyKaraoke LANGUAGES C CXX)
+project(LowLatencyKaraoke VERSION 1.0.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,8 +51,13 @@ add_executable(LowLatencyKaraoke WIN32
   src/AudioEngine.cpp
   src/WasapiExclusive.cpp
   src/Calibration.cpp
-  src/MusicLevel.cpp)
-target_link_libraries(LowLatencyKaraoke PRIVATE rtaudio imgui d3d11 dxgi avrt ole32)
+  src/MusicLevel.cpp
+  src/ui/theme.cpp
+  src/ui/widgets.cpp
+  src/ui/views.cpp
+  src/ui/pitch.cpp
+  res/app.rc)
+target_link_libraries(LowLatencyKaraoke PRIVATE rtaudio imgui d3d11 dxgi avrt ole32 dwmapi)
 target_compile_definitions(LowLatencyKaraoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
 if(MSVC)
