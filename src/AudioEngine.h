@@ -9,20 +9,39 @@
 #include <RtAudio.h>
 
 #include "Dsp.h"
+#include "VocalChain.h"
 #include "WasapiExclusive.h"
 
 // Everything the UI can tweak. Written by the UI thread, read once per block
 // by the audio thread (relaxed atomics – no locks on the real-time path).
 struct Params {
-    // USB mics often sit at a low Windows level (Discord's auto gain likes to
-    // pull them down), so start with boost; the voice must sit on top of music.
-    std::atomic<float> inputGainDb{12.f};
+    // Calibration sets the Windows mic level so belts peak at -6..-3 dBFS raw;
+    // the vocal chain's makeup does the rest, so no digital boost up front.
+    std::atomic<float> inputGainDb{0.f};
     std::atomic<float> outputGainDb{0.f};
     std::atomic<bool> mute{false};
     std::atomic<float> voiceBoostDb{0.f}; // louder without clipping (leveler + limiter)
     std::atomic<bool> testTone{false}; // 440 Hz beep to check the headphone path
 
-    std::atomic<bool> gateOn{true};
+    std::atomic<bool> gateOn{false}; // classic chain only; the vocal chain uses a gentle expander
+
+    // ---- vocal chain (live singing, zero lookahead) ------------------------
+    // Replaces gate / EQ / compressor / voice boost when on.
+    std::atomic<bool> vocalOn{true};
+    std::atomic<float> vHpfHz{90.f};
+    std::atomic<float> vExpThreshDb{-62.f}, vExpRatio{1.6f}, vExpRangeDb{10.f};
+    std::atomic<float> vMudHz{280.f}, vMudThreshDb{-34.f}, vMudMaxCutDb{4.f};
+    std::atomic<float> vSibHz{6500.f}, vSibThreshDb{-40.f}, vSibMaxCutDb{6.f};
+    std::atomic<float> vScHpfHz{140.f};
+    std::atomic<float> vUpThreshDb{-34.f}, vUpMaxDb{6.f};
+    std::atomic<float> vC1ThreshDb{-27.f}, vC1Ratio{2.5f}, vC1Mix{1.f};
+    std::atomic<float> vC2ThreshDb{-16.f}, vC2Ratio{6.f};
+    std::atomic<float> vMakeupDb{9.f};
+    std::atomic<bool> vClipOn{true};
+    std::atomic<float> vClipKneeDb{-6.f};
+
+    dsp::VocalSettings vocal() const;
+    void setVocal(const dsp::VocalSettings& s);
     std::atomic<float> gateThreshDb{-40.f};
 
     std::atomic<bool> eqOn{false};
@@ -59,6 +78,9 @@ struct Meters {
     std::atomic<float> compGainDb{0.f};
     std::atomic<float> boostGainDb{0.f};   // what Voice boost is currently adding
     std::atomic<float> limiterGainDb{0.f}; // <0 when the output limiter is catching peaks
+    // Vocal chain readouts.
+    std::atomic<float> vExpGrDb{0.f}, vMudCutDb{0.f}, vSibCutDb{0.f}, vC1GainDb{0.f}, vC2GrDb{0.f};
+    std::atomic<bool> vClipping{false};
     std::atomic<float> cpuLoad{0.f};     // fraction of the buffer period used by DSP
     std::atomic<float> cpuPeak{0.f};
     std::atomic<uint32_t> xruns{0};
@@ -120,6 +142,14 @@ public:
     // > 0: measured round trip in frames; 0: none yet; -1: timed out.
     long latencyTestResult() const { return ltResult_.load(std::memory_order_acquire); }
 
+    // Calibration recorder: captures raw mic samples (before Mic gain) at the
+    // stream rate. UI thread only; the audio thread fills the buffer.
+    bool startRecording(float seconds);
+    float recordingProgress() const; // 0..1, or -1 when idle
+    bool recordingDone() const { return recState_.load(std::memory_order_acquire) == kRecDone; }
+    std::vector<float> takeRecording();
+    void cancelRecording();
+
     Params params;
     Meters meters;
 
@@ -160,6 +190,12 @@ private:
     dsp::Reverb reverb_;
     bool echoWasOn_ = false, reverbWasOn_ = false;
     float tonePhase_ = 0.f;
+    dsp::VocalChain vocal_;
+
+    enum { kRecIdle = 0, kRecRunning, kRecDone, kRecCancel };
+    std::atomic<int> recState_{kRecIdle};
+    std::atomic<size_t> recPos_{0};
+    std::vector<float> recBuf_;
 
     enum { kLtIdle = 0, kLtRequested, kLtRunning };
     std::atomic<int> ltState_{kLtIdle};

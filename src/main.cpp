@@ -6,6 +6,7 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "imgui_impl_win32.h"
 
 #include "AudioEngine.h"
+#include "Calibration.h"
 
 // ---------------------------------------------------------------------------
 // D3D11 boilerplate (adapted from the Dear ImGui example)
@@ -186,10 +188,55 @@ struct App {
     uint64_t lastCallbacks = 0, lastCaptured = 0;
     double lastCallbackTime = 0, lastCaptureTime = 0;
 
+    // ---- calibration ----
+    static constexpr float kTakeSec = 5.f;
+    static constexpr const char* kTakeNames[3] = {"Room noise", "Soft singing", "Loud belt"};
+    std::vector<float> takes[3];
+    int recordingTake = -1;
+    float takeRate = 0;
+    calib::Result calResult;
+    bool calRan = false;
+    std::string presetMsg;
+    // Windows mic level we expect (from calibration / preset): watch for drift
+    // caused by app auto-gain (Discord's automatic input sensitivity / AGC).
+    bool watchLevel = false;
+    float expectedLevelDb = 0;
+    calib::MicLevel micLevel;
+    calib::EndpointFormat micFormat;
+    std::wstring micInfoFor;
+    double micInfoTime = -10;
+
     static constexpr int kFirstFixedBuffer = 2; // entries before this are ASIO-only
     static constexpr int kWasapiDefaultBuffer = 3; // 32 frames
 
     bool isAsio() const { return engine.api() == RtAudio::WINDOWS_ASIO; }
+
+    void loadPreset() {
+        calib::Preset pr;
+        if (calib::loadPreset(pr)) {
+            engine.params.setVocal(pr.settings);
+            engine.params.inputGainDb.store(pr.inputGainDb);
+            if (pr.hasMicLevel) { watchLevel = true; expectedLevelDb = pr.micLevelDb; }
+            presetMsg = "Loaded your calibrated vocal preset.";
+        } else {
+            engine.params.setVocal(calib::defaults());
+            presetMsg = "Not calibrated yet: using defaults. Run the calibration below.";
+        }
+    }
+
+    std::wstring micEndpoint() const {
+        return engine.exclusive() && inDev >= 0 ? devs[inDev].endpointId : std::wstring{};
+    }
+
+    void pollMicInfo() {
+        const std::wstring id = micEndpoint();
+        const double now = ImGui::GetTime();
+        if (id == micInfoFor && now - micInfoTime < 1.0) return;
+        micInfoFor = id;
+        micInfoTime = now;
+        micLevel = id.empty() ? calib::MicLevel{} : calib::getMicLevel(id);
+        micFormat = id.empty() ? calib::EndpointFormat{} : calib::getEndpointFormat(id);
+    }
 
     void refreshDevices() {
         devs = engine.devices();
@@ -296,6 +343,16 @@ struct App {
                             i.captureExclusive ? "EXCLUSIVE" : "shared", i.captureRate, i.captureBits,
                             1000.f * i.capturePeriod / i.captureRate, i.renderExclusive ? "EXCLUSIVE" : "shared",
                             i.renderRate, i.renderBits, 1000.f * i.renderPeriod / i.renderRate);
+                if (!i.captureExclusive && i.captureMinShared) {
+                    ImGui::SameLine();
+                    HelpMarker("Shared-mode engine period: the app asks Windows (IAudioClient3) for the smallest period "
+                               "each driver allows. The number after 'driver min' is that floor. A USB mic whose driver "
+                               "reports 10 ms can only go lower in exclusive mode, which needs Discord off the mic.");
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("driver min: mic %.2f ms, headphones %.2f ms",
+                                        1000.f * i.captureMinShared / i.captureRate,
+                                        i.renderMinShared ? 1000.f * i.renderMinShared / i.renderRate : 0.f);
+                }
                 const float autoMs = w.autoJitterMs.load(kRelaxed);
                 ImGui::Text("Est. round trip %.1f ms  |  jitter buffer %.2f ms (auto +%.1f ms)  |  drift trim %+.0f ppm",
                             1000.f * engine.streamLatencyFrames() / sr + autoMs, w.fifoMs.load(kRelaxed), autoMs,
@@ -431,13 +488,20 @@ struct App {
         Meter("Out", outShown, engine.meters.outPeak.exchange(0.f, kRelaxed));
         auto& p = engine.params;
         Slider("Mic gain", p.inputGainDb, -24.f, 36.f, "%+.1f dB");
-        ImGui::TextDisabled("Sing at full voice: the Mic meter should peak around -12 dB. Raise Mic gain if lower.");
+        const bool vocalOn = p.vocalOn.load(kRelaxed);
+        if (vocalOn)
+            ImGui::TextDisabled("Vocal chain: keep Mic gain at 0 dB. Your loudest belt should peak at -6 to -3 dB on the "
+                                "Mic meter; calibration sets the Windows mic level for that.");
+        else
+            ImGui::TextDisabled("Sing at full voice: the Mic meter should peak around -12 dB. Raise Mic gain if lower.");
+        ImGui::BeginDisabled(vocalOn);
         Slider("Voice boost", p.voiceBoostDb, 0.f, 18.f, "+%.1f dB");
         ImGui::SameLine();
         HelpMarker("Makes your voice louder without clipping: quiet and medium singing is lifted by up to this "
                    "amount, loud notes are left alone, and a limiter catches any peak. Use this instead of Mic gain.");
         const float lim = engine.meters.limiterGainDb.load(kRelaxed);
-        ImGui::TextDisabled("Boost now: +%.1f dB  |  Limiter: %s", engine.meters.boostGainDb.load(kRelaxed),
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Boost now: +%.1f dB  |  -1 dBFS ceiling: %s", engine.meters.boostGainDb.load(kRelaxed),
                             lim < -0.1f ? "catching peaks" : "idle");
         Slider("Headphone volume", p.outputGainDb, -60.f, 6.f, "%+.1f dB");
         Check("Mute  (M)", p.mute);
@@ -461,8 +525,191 @@ struct App {
             ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "No click detected - check the loopback cable / levels.");
     }
 
+    void drawCalibration() {
+        ImGui::SeparatorText("Calibrate to your voice and room");
+        pollMicInfo();
+        const std::wstring micId = micEndpoint();
+
+        // Step 0 checks: format, enhancements, level drift.
+        if (micFormat.ok && (micFormat.rate != 48000 || micFormat.bits < 24))
+            ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1),
+                               "Mic format is %u Hz %u-bit. Set it to 48000 Hz 24-bit: Win+R > mmsys.cpl > Recording > "
+                               "mic > Properties > Advanced. Then Stop/Start.", micFormat.rate, micFormat.bits);
+        if (micFormat.enhancements == 1)
+            ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1),
+                               "Windows audio enhancements are on for this mic. Turn them off (Settings > Sound > mic > "
+                               "Audio enhancements: Off).");
+        if (micLevel.ok) {
+            ImGui::TextDisabled("Windows mic level: %.0f%% (%+.2f dB, range %+.1f to %+.1f dB)", micLevel.scalar * 100.f,
+                                micLevel.db, micLevel.minDb, micLevel.maxDb);
+            if (watchLevel && std::fabs(micLevel.db - expectedLevelDb) > 0.5f) {
+                ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1),
+                                   "Something changed the Windows mic level to %+.1f dB (calibrated: %+.1f dB). Turn off "
+                                   "Discord's 'Automatically determine input sensitivity' and Automatic Gain Control.",
+                                   micLevel.db, expectedLevelDb);
+                if (ImGui::SmallButton("Restore calibrated level")) {
+                    calib::setMicLevelDb(micId, expectedLevelDb);
+                    micInfoTime = -10;
+                }
+            }
+        } else if (!engine.exclusive()) {
+            ImGui::TextDisabled("Use the WASAPI Low Latency driver so calibration can set the Windows mic level.");
+        }
+        ImGui::TextWrapped("Mic 5-10 cm away, headphones on. Record each take for %.0f s. For the belt, sing the loudest "
+                           "line you'd actually perform, with S and T sounds.", kTakeSec);
+
+        // Finish a take that just completed.
+        if (recordingTake >= 0 && engine.recordingDone()) {
+            takes[recordingTake] = engine.takeRecording();
+            takeRate = (float)engine.streamSampleRate();
+            recordingTake = -1;
+        } else if (recordingTake >= 0 && engine.recordingProgress() < 0.f && !engine.recordingDone()) {
+            recordingTake = -1; // stream stopped mid-take
+        }
+
+        const bool running = engine.running();
+        for (int t = 0; t < 3; ++t) {
+            ImGui::PushID(t);
+            char label[64];
+            std::snprintf(label, sizeof label, "%d. %s", t + 1, kTakeNames[t]);
+            if (recordingTake == t) {
+                const float prog = std::max(0.f, engine.recordingProgress());
+                char txt[64];
+                std::snprintf(txt, sizeof txt, "%s  %s  %.1f s", label, t == 0 ? "(stay silent)" : "(sing!)",
+                              kTakeSec * (1.f - prog));
+                ImGui::ProgressBar(prog, ImVec2(-80 * ImGui::GetIO().FontGlobalScale, 0), txt);
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) { engine.cancelRecording(); recordingTake = -1; }
+            } else {
+                ImGui::BeginDisabled(!running || recordingTake >= 0);
+                if (ImGui::Button(label, ImVec2(160 * ImGui::GetIO().FontGlobalScale, 0)) &&
+                    engine.startRecording(kTakeSec))
+                    recordingTake = t;
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (!takes[t].empty()) ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1), "recorded");
+                else ImGui::TextDisabled(running ? "not recorded" : "press Start first");
+            }
+            ImGui::PopID();
+        }
+
+        const bool all = !takes[0].empty() && !takes[1].empty() && !takes[2].empty();
+        ImGui::BeginDisabled(!all || recordingTake >= 0);
+        if (ImGui::Button("Analyze and apply")) {
+            calResult = calib::run(takes[0], takes[1], takes[2], takeRate, micId);
+            calRan = true;
+            if (calResult.beltClipped) for (auto& t : takes) t.clear(); // level changed: redo all
+            if (calResult.ok) {
+                auto& p = engine.params;
+                p.setVocal(calResult.settings);
+                p.vocalOn.store(true);
+                p.inputGainDb.store(0.f);
+                calib::Preset pr;
+                pr.settings = calResult.settings;
+                pr.inputGainDb = 0.f;
+                if (calib::MicLevel lv = calib::getMicLevel(micId); lv.ok) {
+                    pr.micLevelDb = lv.db; pr.hasMicLevel = true;
+                    watchLevel = true; expectedLevelDb = lv.db;
+                }
+                presetMsg = calib::savePreset(pr) ? "Calibrated preset saved next to the exe."
+                                                  : "Applied, but the preset file could not be written.";
+            }
+            micInfoTime = -10;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Reset to defaults")) {
+            engine.params.setVocal(calib::defaults());
+            presetMsg = "Defaults restored (the saved preset is unchanged until you calibrate again).";
+        }
+        if (!presetMsg.empty()) ImGui::TextDisabled("%s", presetMsg.c_str());
+
+        if (calRan) {
+            const auto& r = calResult;
+            if (!r.error.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s", r.error.c_str());
+            if (r.ok && ImGui::TreeNodeEx("Calibration report", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (std::fabs(r.micDeltaDb) > 0.05f)
+                    ImGui::Text("Windows mic level moved %+.1f dB, now %.0f%% (%+.1f dB)", r.micDeltaDb, r.micLevelPct,
+                                r.micLevelDb);
+                if (ImGui::BeginTable("calstats", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit)) {
+                    ImGui::TableSetupColumn("Take");
+                    ImGui::TableSetupColumn("RMS");
+                    ImGui::TableSetupColumn("Peak");
+                    ImGui::TableSetupColumn("Raw peak");
+                    ImGui::TableHeadersRow();
+                    const calib::TakeStats* st[3] = {&r.noise, &r.soft, &r.belt};
+                    for (int t = 0; t < 3; ++t) {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn(); ImGui::TextUnformatted(kTakeNames[t]);
+                        ImGui::TableNextColumn(); ImGui::Text("%.1f dBFS", st[t]->rmsDb);
+                        ImGui::TableNextColumn(); ImGui::Text("%.1f dBFS", st[t]->peakDb);
+                        ImGui::TableNextColumn(); ImGui::Text("%.1f dBFS", st[t]->rawPeakDb);
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::Text("Mud peak %.0f Hz (%+.1f dB)  |  sibilance peak %.0f Hz (%+.1f dB)  |  rumble %+.1f dB",
+                            r.mudHz, r.mudProminenceDb, r.sibHz, r.sibProminenceDb, r.rumbleDb);
+                if (!r.resonances.empty()) {
+                    std::string res = "Resonances:";
+                    char b[48];
+                    for (const auto& x : r.resonances) { std::snprintf(b, sizeof b, "  %.0f Hz (+%.1f dB)", x.hz, x.prominenceDb); res += b; }
+                    ImGui::TextUnformatted(res.c_str());
+                }
+                ImGui::TreePop();
+            }
+            for (const auto& n : r.notes) ImGui::TextWrapped("- %s", n.c_str());
+        }
+    }
+
+    void drawVocal() {
+        auto& p = engine.params;
+        auto& m = engine.meters;
+        ImGui::SeparatorText("Vocal chain (0 ms lookahead)");
+        ImGui::PushID("vocal");
+        Check("Enabled", p.vocalOn);
+        ImGui::SameLine();
+        HelpMarker("HPF > gentle expander > dynamic EQ (mud + sibilance) > upward/downward leveler > peak compressor > "
+                   "tanh soft clip > -1 dBFS ceiling. Every stage works sample by sample: no lookahead, no added "
+                   "latency. Both compressors listen through a side-chain high-pass so desk bumps and plosives don't "
+                   "pump. Calibration sets all of this; the sliders are for fine-tuning.");
+        const bool clip = m.vClipping.exchange(false, kRelaxed);
+        ImGui::TextDisabled("Expander %.1f dB  |  Mud -%.1f  Ess -%.1f dB  |  Leveler %+.1f dB  |  Peak %.1f dB  |  %s",
+                            m.vExpGrDb.load(kRelaxed), m.vMudCutDb.load(kRelaxed), m.vSibCutDb.load(kRelaxed),
+                            m.vC1GainDb.load(kRelaxed), m.vC2GrDb.load(kRelaxed), clip ? "CLIPPER ACTIVE" : "clipper idle");
+        if (ImGui::TreeNode("Fine-tune")) {
+            Slider("High-pass", p.vHpfHz, 60.f, 140.f, "%.0f Hz");
+            Slider("Expander threshold", p.vExpThreshDb, -90.f, -30.f, "%.0f dB");
+            Slider("Expander ratio", p.vExpRatio, 1.f, 3.f, "%.1f : 1");
+            Slider("Expander range", p.vExpRangeDb, 0.f, 20.f, "%.0f dB");
+            Slider("Mud freq", p.vMudHz, 200.f, 350.f, "%.0f Hz");
+            Slider("Mud threshold", p.vMudThreshDb, -70.f, -10.f, "%.0f dB");
+            Slider("Mud max cut", p.vMudMaxCutDb, 0.f, 12.f, "%.1f dB");
+            Slider("Ess freq", p.vSibHz, 5500.f, 8000.f, "%.0f Hz");
+            Slider("Ess threshold", p.vSibThreshDb, -70.f, -10.f, "%.0f dB");
+            Slider("Ess max cut", p.vSibMaxCutDb, 0.f, 12.f, "%.1f dB");
+            Slider("Side-chain HPF", p.vScHpfHz, 60.f, 200.f, "%.0f Hz");
+            Slider("Lift below", p.vUpThreshDb, -70.f, -10.f, "%.0f dB");
+            Slider("Max lift", p.vUpMaxDb, 0.f, 12.f, "%.1f dB");
+            Slider("Leveler threshold", p.vC1ThreshDb, -60.f, 0.f, "%.0f dB");
+            Slider("Leveler ratio", p.vC1Ratio, 1.f, 8.f, "%.1f : 1");
+            Slider("Leveler mix", p.vC1Mix, 0.f, 1.f, "%.2f");
+            Slider("Peak threshold", p.vC2ThreshDb, -40.f, 0.f, "%.0f dB");
+            Slider("Peak ratio", p.vC2Ratio, 2.f, 20.f, "%.1f : 1");
+            Slider("Makeup", p.vMakeupDb, 0.f, 30.f, "%+.1f dB");
+            Check("Soft clipper", p.vClipOn);
+            Slider("Clipper knee", p.vClipKneeDb, -12.f, -1.f, "%.1f dB");
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+
     void drawEffects() {
         auto& p = engine.params;
+        drawCalibration();
+        drawVocal();
+        const bool vocalOn = p.vocalOn.load(kRelaxed);
+        ImGui::BeginDisabled(vocalOn);
+        if (vocalOn) ImGui::SeparatorText("Classic chain (off while the vocal chain is on)");
         ImGui::SeparatorText("Noise gate");
         ImGui::PushID("gate");
         Check("Enabled", p.gateOn);
@@ -490,6 +737,7 @@ struct App {
         Slider("Ratio", p.compRatio, 1.f, 20.f, "%.1f : 1", ImGuiSliderFlags_Logarithmic);
         Slider("Makeup", p.compMakeupDb, 0.f, 24.f, "%+.1f dB");
         ImGui::PopID();
+        ImGui::EndDisabled();
 
         ImGui::SeparatorText("Echo");
         ImGui::PushID("echo");
@@ -551,7 +799,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                       nullptr, nullptr, L"LowLatencyKaraoke", nullptr};
     RegisterClassExW(&wc);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"Low Latency Karaoke", WS_OVERLAPPEDWINDOW, 100, 100,
-                              (int)(1100 * dpi), (int)(780 * dpi), nullptr, nullptr, hInst, nullptr);
+                              (int)(1200 * dpi), (int)(900 * dpi), nullptr, nullptr, hInst, nullptr);
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
         UnregisterClassW(wc.lpszClassName, hInst);
@@ -579,6 +827,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     {
         ui::App app;
+        app.loadPreset();
         app.refreshDevices();
 
         bool done = false;

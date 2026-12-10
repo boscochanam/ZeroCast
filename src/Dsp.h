@@ -44,6 +44,16 @@ struct Biquad {
         a1 = -2 * cs / a0; a2 = (1 - alpha) / a0;
     }
 
+    // Constant 0 dB peak gain band-pass. x + (G-1)*bp(x) is a peaking EQ with
+    // gain G at f, which lets a dynamic EQ vary G per sample without
+    // recomputing coefficients.
+    void setBandPass(float sr, float f, float q) {
+        const float w = 2 * kPi * f / sr, cs = std::cos(w), alpha = std::sin(w) / (2 * q);
+        const float a0 = 1 + alpha;
+        b0 = alpha / a0; b1 = 0; b2 = -alpha / a0;
+        a1 = -2 * cs / a0; a2 = (1 - alpha) / a0;
+    }
+
     void setPeak(float sr, float f, float q, float db) {
         const float A = std::pow(10.f, db / 40.f);
         const float w = 2 * kPi * f / sr, cs = std::cos(w), alpha = std::sin(w) / (2 * q);

@@ -138,6 +138,7 @@ struct WasapiExclusive::Side {
     unsigned channels = 0, rate = 0, bytesPerSample = 0, bytesPerFrame = 0;
     UINT32 bufferFrames = 0; // whole endpoint buffer
     UINT32 periodFrames = 0; // one device/engine period
+    UINT32 engMinPeriod = 0, engDefPeriod = 0; // shared-mode engine limits (IAudioClient3)
     bool exclusive = false;
 
     ~Side() {
@@ -190,7 +191,27 @@ private:
             if (FAILED(hr)) return hr;
             UINT32 def = 0, fund = 0, mn = 0, mx = 0;
             hr = c3->GetSharedModeEnginePeriod(mix, &def, &fund, &mn, &mx);
-            if (SUCCEEDED(hr)) hr = c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, mn, mix, nullptr);
+            if (SUCCEEDED(hr)) {
+                engMinPeriod = mn;
+                engDefPeriod = def;
+                hr = c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, mn, mix, nullptr);
+                if (FAILED(hr)) {
+                    // Another app already runs the engine at a different period
+                    // (e.g. Discord opened the device first): join at that period
+                    // rather than dropping to a plain 10 ms stream.
+                    WAVEFORMATEX* cur = nullptr;
+                    UINT32 curPeriod = 0;
+                    if (SUCCEEDED(c3->GetCurrentSharedModeEnginePeriod(&cur, &curPeriod)) && curPeriod && curPeriod != mn) {
+                        CoTaskMemFree(cur);
+                        c3.Reset();
+                        hr = dev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &c3);
+                        if (SUCCEEDED(hr))
+                            hr = c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, curPeriod, mix, nullptr);
+                    } else if (cur) {
+                        CoTaskMemFree(cur);
+                    }
+                }
+            }
             if (SUCCEEDED(hr)) {
                 // Another app may already be running the engine at a larger period.
                 WAVEFORMATEX* cur = nullptr;
@@ -501,6 +522,8 @@ void WasapiExclusive::session(const Config& cfg, std::promise<std::string>* read
         info_.renderChannels = ren.channels;
         info_.capturePeriod = cap.periodFrames;
         info_.renderPeriod = ren.periodFrames;
+        info_.captureMinShared = cap.engMinPeriod;
+        info_.renderMinShared = ren.engMinPeriod;
         baseStep_ = static_cast<double>(cap.rate) / ren.rate;
         // Capture period + FIFO + two render periods (+ one engine period per
         // shared side). The Measure button gives the real number including

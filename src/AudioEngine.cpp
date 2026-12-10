@@ -13,6 +13,56 @@ inline void storeMax(std::atomic<float>& a, float v) {
 }
 } // namespace
 
+dsp::VocalSettings Params::vocal() const {
+    dsp::VocalSettings s;
+    s.hpfHz = vHpfHz.load(kRelaxed);
+    s.expThreshDb = vExpThreshDb.load(kRelaxed);
+    s.expRatio = vExpRatio.load(kRelaxed);
+    s.expRangeDb = vExpRangeDb.load(kRelaxed);
+    s.mudHz = vMudHz.load(kRelaxed);
+    s.mudThreshDb = vMudThreshDb.load(kRelaxed);
+    s.mudMaxCutDb = vMudMaxCutDb.load(kRelaxed);
+    s.sibHz = vSibHz.load(kRelaxed);
+    s.sibThreshDb = vSibThreshDb.load(kRelaxed);
+    s.sibMaxCutDb = vSibMaxCutDb.load(kRelaxed);
+    s.scHpfHz = vScHpfHz.load(kRelaxed);
+    s.upThreshDb = vUpThreshDb.load(kRelaxed);
+    s.upMaxDb = vUpMaxDb.load(kRelaxed);
+    s.c1ThreshDb = vC1ThreshDb.load(kRelaxed);
+    s.c1Ratio = vC1Ratio.load(kRelaxed);
+    s.c1Mix = vC1Mix.load(kRelaxed);
+    s.c2ThreshDb = vC2ThreshDb.load(kRelaxed);
+    s.c2Ratio = vC2Ratio.load(kRelaxed);
+    s.makeupDb = vMakeupDb.load(kRelaxed);
+    s.clipOn = vClipOn.load(kRelaxed);
+    s.clipKneeDb = vClipKneeDb.load(kRelaxed);
+    return s;
+}
+
+void Params::setVocal(const dsp::VocalSettings& s) {
+    vHpfHz.store(s.hpfHz, kRelaxed);
+    vExpThreshDb.store(s.expThreshDb, kRelaxed);
+    vExpRatio.store(s.expRatio, kRelaxed);
+    vExpRangeDb.store(s.expRangeDb, kRelaxed);
+    vMudHz.store(s.mudHz, kRelaxed);
+    vMudThreshDb.store(s.mudThreshDb, kRelaxed);
+    vMudMaxCutDb.store(s.mudMaxCutDb, kRelaxed);
+    vSibHz.store(s.sibHz, kRelaxed);
+    vSibThreshDb.store(s.sibThreshDb, kRelaxed);
+    vSibMaxCutDb.store(s.sibMaxCutDb, kRelaxed);
+    vScHpfHz.store(s.scHpfHz, kRelaxed);
+    vUpThreshDb.store(s.upThreshDb, kRelaxed);
+    vUpMaxDb.store(s.upMaxDb, kRelaxed);
+    vC1ThreshDb.store(s.c1ThreshDb, kRelaxed);
+    vC1Ratio.store(s.c1Ratio, kRelaxed);
+    vC1Mix.store(s.c1Mix, kRelaxed);
+    vC2ThreshDb.store(s.c2ThreshDb, kRelaxed);
+    vC2Ratio.store(s.c2Ratio, kRelaxed);
+    vMakeupDb.store(s.makeupDb, kRelaxed);
+    vClipOn.store(s.clipOn, kRelaxed);
+    vClipKneeDb.store(s.clipKneeDb, kRelaxed);
+}
+
 AudioEngine::AudioEngine() {
     // Native WASAPI exclusive first: lowest latency with ordinary USB/onboard
     // devices and it uses the Windows default mic/headphones out of the box.
@@ -160,6 +210,35 @@ bool AudioEngine::startRtAudio(const StreamConfig& cfg) {
     return true;
 }
 
+bool AudioEngine::startRecording(float seconds) {
+    if (!running_ || recState_.load(std::memory_order_acquire) != kRecIdle) return false;
+    recBuf_.assign(static_cast<size_t>(seconds * static_cast<float>(sampleRate_)), 0.f); // allocate off the audio thread
+    recPos_.store(0, kRelaxed);
+    recState_.store(kRecRunning, std::memory_order_release);
+    return true;
+}
+
+float AudioEngine::recordingProgress() const {
+    if (recState_.load(std::memory_order_acquire) != kRecRunning || recBuf_.empty()) return -1.f;
+    return static_cast<float>(recPos_.load(kRelaxed)) / static_cast<float>(recBuf_.size());
+}
+
+std::vector<float> AudioEngine::takeRecording() {
+    if (recState_.load(std::memory_order_acquire) != kRecDone) return {};
+    std::vector<float> out = std::move(recBuf_);
+    recBuf_.clear();
+    recState_.store(kRecIdle, std::memory_order_release);
+    return out;
+}
+
+void AudioEngine::cancelRecording() {
+    // Hand the buffer back through the audio thread so it is never freed mid-copy.
+    int expected = kRecRunning;
+    if (!recState_.compare_exchange_strong(expected, kRecCancel, std::memory_order_acq_rel) && expected == kRecDone)
+        recState_.store(kRecIdle, std::memory_order_release);
+    if (!running_) recState_.store(kRecIdle, std::memory_order_release);
+}
+
 void AudioEngine::stop() {
     wasapi_.stop();
     if (rt_) {
@@ -167,6 +246,7 @@ void AudioEngine::stop() {
         if (rt_->isStreamOpen()) rt_->closeStream();
     }
     running_ = false;
+    if (recState_.load() != kRecDone) recState_.store(kRecIdle); // no audio thread any more
     ltState_.store(kLtIdle);
 }
 
@@ -186,6 +266,7 @@ void AudioEngine::prepare(float sr, unsigned maxFrames) {
     echo_.prepare(sr, 2.0f);
     reverb_.prepare(sr);
     echoWasOn_ = reverbWasOn_ = false;
+    vocal_.prepare(sr);
     meters.xruns.store(0);
     meters.cpuPeak.store(0);
 }
@@ -251,8 +332,35 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
     }
     storeMax(meters.inPeak, inPk);
 
+    // ---- calibration recorder (raw, before Mic gain) -----------------------
+    const int rs = recState_.load(std::memory_order_acquire);
+    if (rs == kRecCancel) {
+        recState_.store(kRecIdle, std::memory_order_release);
+    } else if (rs == kRecRunning) {
+        size_t pos = recPos_.load(kRelaxed);
+        const size_t c = std::min<size_t>(n, recBuf_.size() - pos);
+        std::copy(in, in + c, recBuf_.data() + pos);
+        pos += c;
+        recPos_.store(pos, kRelaxed);
+        if (pos >= recBuf_.size()) {
+            int expected = kRecRunning; // UI may have cancelled meanwhile
+            recState_.compare_exchange_strong(expected, kRecDone, std::memory_order_acq_rel);
+        }
+    }
+
+    const bool vocalOn = p.vocalOn.load(kRelaxed);
+    if (vocalOn) {
+        vocal_.process(x, n, p.vocal());
+        meters.vExpGrDb.store(vocal_.expGrDb, kRelaxed);
+        meters.vMudCutDb.store(vocal_.mudCutDb, kRelaxed);
+        meters.vSibCutDb.store(vocal_.sibCutDb, kRelaxed);
+        meters.vC1GainDb.store(vocal_.c1GainDb, kRelaxed);
+        meters.vC2GrDb.store(vocal_.c2GrDb, kRelaxed);
+        if (vocal_.clipping) meters.vClipping.store(true, kRelaxed); // UI clears
+    }
+
     // ---- noise gate -------------------------------------------------------
-    if (p.gateOn.load(kRelaxed)) {
+    if (!vocalOn && p.gateOn.load(kRelaxed)) {
         const float th = dbToLin(p.gateThreshDb.load(kRelaxed));
         for (unsigned k = 0; k < n; ++k) x[k] = gate_.process(x[k], th);
         meters.gateGain.store(gate_.gain, kRelaxed);
@@ -261,7 +369,7 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
     }
 
     // ---- EQ ---------------------------------------------------------------
-    if (p.eqOn.load(kRelaxed)) {
+    if (!vocalOn && p.eqOn.load(kRelaxed)) {
         const float v[5] = {p.eqLowCutHz.load(kRelaxed), p.eqLowDb.load(kRelaxed), p.eqMidDb.load(kRelaxed),
                             p.eqMidHz.load(kRelaxed), p.eqHighDb.load(kRelaxed)};
         if (v[0] != eqCache_[0]) lowCut_.setHighPass(sr_, v[0]);
@@ -274,7 +382,7 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
     }
 
     // ---- compressor -------------------------------------------------------
-    if (p.compOn.load(kRelaxed)) {
+    if (!vocalOn && p.compOn.load(kRelaxed)) {
         const float th = p.compThreshDb.load(kRelaxed);
         const float slope = 1.f - 1.f / std::max(1.f, p.compRatio.load(kRelaxed));
         const float makeup = dbToLin(p.compMakeupDb.load(kRelaxed));
@@ -286,7 +394,7 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
 
     // ---- voice boost ------------------------------------------------------
     const float boost = std::clamp(p.voiceBoostDb.load(kRelaxed), 0.f, 18.f);
-    if (boost > 0.05f) {
+    if (!vocalOn && boost > 0.05f) {
         for (unsigned k = 0; k < n; ++k) x[k] = leveler_.process(x[k], boost);
         meters.boostGainDb.store(leveler_.lastGainDb, kRelaxed);
     } else {
@@ -334,7 +442,7 @@ void AudioEngine::process(const float* in, float* outL, float* outR, unsigned n)
         const float g = outGain_.next(gOut);
         l *= g;
         r *= g;
-        limiter_.process(l, r, 0.891f); // -1 dBFS ceiling, no added latency
+        limiter_.process(l, r, 0.891251f); // -1.0 dBFS brick-wall ceiling, instant attack, 0 lookahead
         l = safetyClip(l);              // backstop only; never reached after the limiter
         r = safetyClip(r);
         outL[k] = l;

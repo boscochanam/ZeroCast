@@ -51,6 +51,7 @@ public:
         unsigned captureBits = 0, renderBits = 0;
         unsigned captureChannels = 0, renderChannels = 0;
         unsigned capturePeriod = 0, renderPeriod = 0; // frames
+        unsigned captureMinShared = 0, renderMinShared = 0; // smallest shared engine period the driver allows (0 = n/a)
         bool captureExclusive = false, renderExclusive = false;
         double estimatedLatencyMs = 0;
     };

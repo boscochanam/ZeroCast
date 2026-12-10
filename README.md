@@ -54,6 +54,29 @@ Turn off the interface's own "Direct Monitor"; otherwise you hear the dry and pr
 Connect a cable from a headphone/line output to an input, select that input, and press **Measure**. The app sends a click and times how long it takes to come back,
 including converters, USB, and every buffer.
 
+## Vocal chain + calibration (live singing)
+
+On by default, and it replaces the gate/EQ/compressor/voice boost. Every stage works sample by sample with **0 ms lookahead**:
+4th-order HPF (80–100 Hz) → gentle expander (1.6:1, max 10 dB, never a hard gate) → dynamic EQ (mud 200–350 Hz,
+sibilance 5.5–8 kHz) → upward + downward leveler → fast peak compressor (both compressors listen through a 140 Hz side-chain HPF)
+→ makeup → tanh soft clip above −6 dBFS → −1.0 dBFS instant-attack ceiling (after echo/reverb).
+
+**Calibrate** (right column, with the stream running): record 5 s of room noise, 5 s of soft singing and 5 s of your loudest belt,
+then press *Analyze and apply*. Calibration then does four things:
+- sets the Windows mic level (Core Audio) so the belt peaks at −6 to −3 dBFS raw
+- measures the noise floor, RMS and peaks
+- finds your mud and sibilance peaks by FFT
+- derives every chain parameter from those numbers
+
+The preset is saved as `vocal_preset.ini` next to the exe. The app also warns when:
+- the mic format isn't 48 kHz / 24-bit
+- Windows enhancements are on
+- something (such as Discord's auto input sensitivity or AGC) moves the mic level after calibration
+
+**Latency floor with a SoloCast:** its USB driver fixes the shared-mode engine period at 10 ms (IAudioClient3 reports
+min = max), so the mic can only go lower in exclusive mode, which isn't possible while Discord holds it. The headphone adapter
+allows 7 ms. The status line shows each driver's minimum.
+
 ## How the exclusive engine works
 
 - Each device is opened in **exclusive, event-driven mode at its minimum period** (usually 3 ms). This skips

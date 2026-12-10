@@ -49,7 +49,8 @@ target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 add_executable(LowLatencyKaraoke WIN32
   src/main.cpp
   src/AudioEngine.cpp
-  src/WasapiExclusive.cpp)
+  src/WasapiExclusive.cpp
+  src/Calibration.cpp)
 target_link_libraries(LowLatencyKaraoke PRIVATE rtaudio imgui d3d11 dxgi avrt ole32)
 target_compile_definitions(LowLatencyKaraoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
