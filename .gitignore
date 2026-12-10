@@ -1,1 +1,6 @@
 build/
+out/
+.vs/
+*.user
+vocal_preset.ini
+.claude/

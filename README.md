@@ -1,6 +1,35 @@
-# Low Latency Karaoke
+<p align="center"><img src="res/icon.png" width="128" alt="Low Latency Karaoke icon"></p>
 
-Mic → effects → headphones on Windows, with as little delay as the hardware allows.
+<h1 align="center">Low Latency Karaoke</h1>
+
+<p align="center">
+Mic → vocal chain → headphones on Windows, with as little delay as the hardware allows.<br>
+<a href="../../releases/latest"><b>Download the latest release</b></a> · single portable exe, no installer, no DLLs
+</p>
+
+<p align="center">
+<a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/boscochanam/ZeroLag-Karaoke"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue"></a>
+<img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6">
+</p>
+
+## Features
+
+- **Native WASAPI exclusive-mode engine** with drift-compensating FIFO across two USB devices (~10–30 ms round trip)
+- **ASIO** support for audio interfaces (~3–6 ms)
+- **Zero-lookahead vocal chain**: HPF, expander, dynamic EQ, leveler, compressor, soft clip, ceiling, plus echo and reverb
+- **One-click calibration** of mic level and chain from 15 s of your own voice and room
+- **Music level**: ducks other apps (your backing track) in the Windows mixer so your voice sits on top
+- **Live pitch graph** with note lanes and ±cents readout
+- **Built-in latency measurement** via loopback cable
+- Browser version (`web/`) with the same effects chain
+
+## Quick start
+
+1. Download `LowLatencyKaraoke.exe` from [Releases](../../releases/latest) and run it. Windows SmartScreen may warn
+   because the exe is unsigned: *More info → Run anyway*.
+2. Pick your mic and headphones, press **Start**, then **Calibrate**.
+3. Play your backing track in any app and sing.
 
 Three ways to drive the audio:
 
@@ -10,7 +39,7 @@ Three ways to drive the audio:
 | **ASIO** (via RtAudio) | A real audio interface with its own ASIO driver | ~3–6 ms |
 | WASAPI Shared (via RtAudio) | Fallback when exclusive mode isn't possible | ~25–40 ms |
 
-## Build
+## Build from source
 
 Requires Visual Studio 2019+ (C++ workload or Build Tools). CMake comes bundled with it.
 
@@ -122,28 +151,11 @@ python -m http.server 8642 --directory web
 Then open http://localhost:8642 (microphone access needs `localhost` or https). Browsers only use Windows' shared
 mode, so expect roughly 30–60 ms. Use **Measure** to compare against the native app on your machine.
 
-## Future features
+## Roadmap
 
-### Live pitch graph
-A scrolling graph of the note you're singing, in both the native app and the web version (web first).
-
-- **Detection:** YIN or MPM (McLeod Pitch Method) with parabolic interpolation. Use 2048-sample windows
-  with a 256-sample hop at 48 kHz, which gives about 190 pitch readings per second.
-- **Target accuracy:** about ±5 cents on held notes. The graph should trail your voice by about 20–30 ms, and none of this
-  touches the audio path.
-- **Read the dry mic signal,** before reverb and echo, so effect tails don't smear notes together.
-- **Cleanup:** a confidence threshold so breaths and consonants show as gaps, and a median filter to remove octave jumps.
-- **Display:** note lanes (C, C♯, D…), your pitch as a line, and the current note with a ±cents readout.
-- **Native:** analysis runs on its own low-priority thread, fed by a lock-free ring buffer from the audio thread.
-- **Later:** karaoke scoring against song melodies (e.g. UltraStar-format note files).
-
-### UI cleanup
-- Group controls into clear sections: **Setup** (devices, modes), **Sing** (levels, voice boost, pitch graph) and
-  **Effects**, so the main screen shows only what's needed while singing.
-- Effect presets (e.g. *Dry*, *Studio*, *Hall*, *Stadium*) with an "Advanced" toggle for individual sliders.
-- Collapse technical readouts (periods, ppm, jitter buffer) into a single latency badge with details on hover.
-- Remember device and effect settings between launches in the native app (the web version already does).
-- Use the same visual style for the native and web versions.
+- Karaoke scoring against song melodies (e.g. UltraStar-format note files)
+- Effect presets (*Dry*, *Studio*, *Hall*, *Stadium*)
+- Same visual style for the native and web versions
 
 ## Layout
 
@@ -151,5 +163,16 @@ A scrolling graph of the note you're singing, in both the native app and the web
 src/Dsp.h               effect building blocks (allocation-free, header-only)
 src/WasapiExclusive.*   native exclusive-mode duplex: two devices, drift-compensating FIFO
 src/AudioEngine.*       driver selection, effect chain, latency test (RtAudio for ASIO/shared)
-src/main.cpp            Win32 + DX11 + Dear ImGui front end
+src/VocalChain.h        zero-lookahead vocal chain
+src/Calibration.*       voice/room calibration and preset file
+src/MusicLevel.*        per-app volume ducking via the Windows mixer
+src/main.cpp            Win32 + DX11 window and render loop
+src/ui/                 Dear ImGui theme, widgets, views and pitch graph
+res/                    icon and version resource (tools/make_icon.py regenerates the icon)
+web/                    browser version
 ```
+
+## License
+
+[MIT](LICENSE). Uses [RtAudio](https://github.com/thestk/rtaudio) and [Dear ImGui](https://github.com/ocornut/imgui) (both MIT).
+ASIO is a trademark of Steinberg Media Technologies GmbH.

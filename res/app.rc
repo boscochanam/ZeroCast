@@ -1,0 +1,36 @@
+#include <winver.h>
+
+#define APP_VERSION     1,0,0,0
+#define APP_VERSION_STR "1.0.0"
+
+// First icon in the file is what Explorer shows for the exe.
+1 ICON "app.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    APP_VERSION
+ PRODUCTVERSION APP_VERSION
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "Bosco Chanam"
+      VALUE "FileDescription",  "Low Latency Karaoke"
+      VALUE "FileVersion",      APP_VERSION_STR
+      VALUE "InternalName",     "LowLatencyKaraoke"
+      VALUE "LegalCopyright",   "Copyright (c) 2026 Bosco Chanam. MIT License."
+      VALUE "OriginalFilename", "LowLatencyKaraoke.exe"
+      VALUE "ProductName",      "Low Latency Karaoke"
+      VALUE "ProductVersion",   APP_VERSION_STR
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
