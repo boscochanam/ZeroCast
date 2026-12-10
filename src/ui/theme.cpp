@@ -50,6 +50,8 @@ void loadFonts(float dpi) {
     g_fonts.mono = load(mono, px(14.f));
     g_fonts.monoSmall = load(mono, px(11.f));
     g_fonts.monoLarge = load(mono, px(26.f));
+    // The wordmark is display text: bold, so its stems match the mark's pills.
+    g_fonts.brand = load(pick("C:\\Windows\\Fonts\\segoeuib.ttf", semi), px(28.f));
     io.Fonts->Build();
 }
 

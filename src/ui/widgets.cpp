@@ -81,6 +81,8 @@ void BeginCard(const char* id, const char* title, ImVec2 size) {
     ImGui::BeginChild(id, size, cf, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
+    // Pages space cards by kGap; inside a card items keep the tighter default.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(S(kItemSpacing), S(kItemSpacing)));
 
     CardCtx& c = s_cards[std::min(s_cardDepth, 3)];
     ++s_cardDepth;
@@ -102,6 +104,7 @@ void BeginCard(const char* id, const char* title, ImVec2 size) {
 }
 
 void EndCard() {
+    ImGui::PopStyleVar();
     ImGui::EndChild();
     if (s_cardDepth > 0) --s_cardDepth;
 }
@@ -125,6 +128,132 @@ bool CardHeaderToggle(const char* id, bool* v) {
     const bool r = ToggleSwitchInline(id, v);
     ImGui::SetCursorScreenPos(back);
     return r;
+}
+
+// ---- brand + page structure ---------------------------------------------------
+// Optical rules for the wordmark (geometry is adjusted to how it reads, not to boxes):
+//  * the mark's pills taper to the outside and end in round caps, so at cap height it
+//    looks smaller and lighter than the letters: it is drawn taller than the caps
+//    (like an "O" overshooting the baseline), centred on the measured cap height;
+//  * the gap is measured ink to ink (Z's side bearing removed), and tightened a little
+//    because the pale echo halves read as part of the gap;
+//  * display sizes read loose with text spacing, so the name gets slight negative
+//    tracking plus a few hand-kerned pairs (ImGui has no kerning);
+//  * the short, round first pill hangs a hair left of the column edge so the mark
+//    looks aligned with the cards below it.
+namespace {
+constexpr float kMarkHeights[5] = {240.f, 440.f, 620.f, 440.f, 240.f}; // icon geometry, 620 = tallest
+constexpr float kMarkW = 584.f, kMarkH = 620.f, kPill = 58.f, kPillEcho = 92.8f, kPillGap = 30.f;
+constexpr float kMarkToCap = 1.42f;  // mark height / cap height (thin, tapering pills need the extra height)
+constexpr float kGapEm = 0.28f;      // mark ink to Z ink
+constexpr float kTrackEm = -0.012f;
+constexpr float kHangOfPill = 0.18f; // share of a pill width the mark hangs left
+constexpr char kName[] = "ZeroCast";
+struct KernPair { char a, b; float em; };
+constexpr KernPair kKerns[] = {{'Z', 'e', -0.02f}, {'r', 'o', -0.02f}, {'o', 'C', -0.045f},
+                               {'C', 'a', -0.015f}, {'s', 't', -0.01f}};
+float kernEm(char a, char b) {
+    for (const auto& k : kKerns) if (k.a == a && k.b == b) return k.em;
+    return 0.f;
+}
+struct WordmarkMetrics { float capTop, capH, markH, markW, hang, gap, textW, zBearing; };
+WordmarkMetrics wordmarkMetrics() {
+    ImFont* f = F().brand;
+    const float px = f->FontSize;
+    WordmarkMetrics m{};
+    const ImFontGlyph* z = f->FindGlyph('Z');
+    m.capTop = z ? z->Y0 : px * 0.2f;
+    m.capH = z ? z->Y1 - z->Y0 : px * 0.7f;
+    m.zBearing = z ? z->X0 : 0.f;
+    m.markH = std::round(m.capH * kMarkToCap);
+    m.markW = kMarkW * m.markH / kMarkH;
+    m.hang = kPill * m.markH / kMarkH * kHangOfPill;
+    m.gap = px * kGapEm;
+    float w = 0.f;
+    for (const char* c = kName; *c; ++c) {
+        const ImFontGlyph* g = f->FindGlyph((ImWchar)*c);
+        if (!c[1]) { w += g ? g->X1 : 0.f; break; } // last glyph: ink edge, not advance
+        w += (g ? g->AdvanceX : 0.f) + px * (kTrackEm + kernEm(c[0], c[1]));
+    }
+    m.textW = w - m.zBearing;
+    return m;
+}
+} // namespace
+
+void DrawEchoMark(ImDrawList* dl, ImVec2 p, float h, ImU32 solid, ImU32 tint) {
+    const float s = h / kMarkH;
+    float x = p.x;
+    for (float bh : kMarkHeights) {
+        const float y0 = p.y + (kMarkH - bh) * 0.5f * s, y1 = y0 + bh * s;
+        dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + kPillEcho * s, y1), tint, kPillEcho * s * 0.5f);
+        dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + kPill * s, y1), solid, kPill * s * 0.5f);
+        x += (kPillEcho + kPillGap) * s;
+    }
+}
+
+float WordmarkWidth() {
+    const WordmarkMetrics m = wordmarkMetrics();
+    return m.markW - m.hang + m.gap + m.textW;
+}
+
+float DrawWordmark(ImDrawList* dl, ImVec2 pos) {
+    ImFont* f = F().brand;
+    const float px = f->FontSize;
+    const WordmarkMetrics m = wordmarkMetrics();
+    const float capMid = pos.y + m.capTop + m.capH * 0.5f;
+    DrawEchoMark(dl, ImVec2(pos.x - m.hang, std::round(capMid - m.markH * 0.5f)), m.markH, Col(kAccent),
+                 Col(kAccent, 0.5f));
+    float x = pos.x - m.hang + m.markW + m.gap - m.zBearing;
+    for (const char* c = kName; *c; ++c) {
+        const char s[2] = {*c, 0};
+        dl->AddText(f, px, ImVec2(std::round(x), pos.y), Col(kText), s);
+        const ImFontGlyph* g = f->FindGlyph((ImWchar)*c);
+        x += (g ? g->AdvanceX : 0.f) + px * (kTrackEm + (c[1] ? kernEm(c[0], c[1]) : 0.f));
+    }
+    return m.markW - m.hang + m.gap + m.textW;
+}
+
+namespace {
+struct PageHead { ImVec2 p; float W, H, used; const char* title; const char* subtitle; bool wordmark; } s_ph;
+
+// Text whose first glyph's ink (not its side bearing) starts at p.x, so titles line up
+// with the card edges below them.
+void inkText(ImDrawList* dl, ImFont* f, ImVec2 p, ImU32 col, const char* s) {
+    const ImFontGlyph* g = s && *s ? f->FindGlyph((ImWchar)(unsigned char)*s) : nullptr;
+    text(dl, f, ImVec2(std::round(p.x - (g ? g->X0 : 0.f)), p.y), col, s);
+}
+} // namespace
+
+void BeginPageHeader(const char* title, const char* subtitle, bool wordmark) {
+    s_ph = {ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, S(kPageHeadH), 0.f, title, subtitle, wordmark};
+}
+
+void PageHeaderSlot(float w, float h) {
+    s_ph.used += w;
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(s_ph.p.x + s_ph.W - s_ph.used), std::floor(s_ph.p.y + (s_ph.H - h) * 0.5f)));
+    s_ph.used += S(10);
+}
+
+void EndPageHeader() {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* top = s_ph.wordmark ? F().brand : F().title;
+    ImFont* sub = F().body;
+    // Centre the block on its ink: from the title's cap top to the subtitle's baseline.
+    const ImFontGlyph* cap = top->FindGlyph(s_ph.wordmark ? 'Z' : 'A');
+    const ImFontGlyph* base = sub->FindGlyph('x');
+    const float capTop = cap ? cap->Y0 : 0.f;
+    const float lead = S(s_ph.wordmark ? 8.f : 6.f);
+    const float subTop = top->FontSize + lead - capTop;      // relative to cap top
+    const float inkH = subTop + (base ? base->Y1 : sub->FontSize);
+    const float y = std::round(s_ph.p.y + (s_ph.H - inkH) * 0.5f - capTop);
+    const float clipR = s_ph.p.x + s_ph.W - s_ph.used - (s_ph.used > 0.f ? S(14) : 0.f);
+    dl->PushClipRect(ImVec2(s_ph.p.x - S(4), s_ph.p.y), ImVec2(clipR, s_ph.p.y + s_ph.H), true);
+    if (s_ph.wordmark) DrawWordmark(dl, ImVec2(s_ph.p.x, y));
+    else if (s_ph.title) inkText(dl, top, ImVec2(s_ph.p.x, y), Col(kText), s_ph.title);
+    if (s_ph.subtitle) inkText(dl, sub, ImVec2(s_ph.p.x, y + top->FontSize + lead), Col(kText2), s_ph.subtitle);
+    dl->PopClipRect();
+    ImGui::SetCursorScreenPos(s_ph.p);
+    ImGui::Dummy(ImVec2(s_ph.W, s_ph.H));
 }
 
 void SectionLabel(const char* t) {
@@ -520,6 +649,8 @@ bool TelemetryPill(const char* id, const char* label, const char* value, ImU32 v
          value);
     return pressed && clickable;
 }
+
+float ChipWidth(const char* t) { return textSize(F().header, t).x + S(14); }
 
 void Chip(const char* t, ImU32 color) {
     ImFont* f = F().header;

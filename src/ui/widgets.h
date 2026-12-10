@@ -21,6 +21,21 @@ void SectionLabel(const char* text); // small uppercase muted label
 void HelpMarker(const char* text);   // "?" badge with a wrapped tooltip
 void Tooltip(const char* text);      // wrapped tooltip for the last item when hovered
 
+// ---- brand + page structure -------------------------------------------------
+// ZeroCast wordmark (echo mark + name), top-left at pos, drawn with F().brand.
+// Returns the ink width.
+float DrawWordmark(ImDrawList* dl, ImVec2 pos);
+float WordmarkWidth();
+// The echo mark alone: five two-tone pills, h = tallest pill.
+void DrawEchoMark(ImDrawList* dl, ImVec2 pos, float h, ImU32 solid, ImU32 tint);
+
+// Shared title row at the top of every tab. Begin, optionally place right-aligned
+// actions with PageHeaderSlot (fills right to left), then End: the title and
+// subtitle are drawn last so they can be clipped before the actions.
+void BeginPageHeader(const char* title, const char* subtitle, bool wordmark = false);
+void PageHeaderSlot(float w, float h); // sets the cursor for one item of size w x h
+void EndPageHeader();
+
 // ---- controls ----------------------------------------------------------------
 bool ToggleSwitch(const char* label, bool* v);          // full-width row: label left, pill right
 bool ToggleSwitch(const char* label, std::atomic<bool>& v);
@@ -52,6 +67,7 @@ float StatusPillWidth(bool live);
 bool TelemetryPill(const char* id, const char* label, const char* value, ImU32 valueColor, bool clickable);
 float TelemetryPillWidth(const char* label, const char* value);
 void Chip(const char* text, ImU32 color);   // inline tinted tag
+float ChipWidth(const char* text);
 
 // ---- meters ----------------------------------------------------------------
 // IEC-style dBFS scale used by all meters: 0..1 across -60..0 dB.

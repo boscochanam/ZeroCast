@@ -55,6 +55,18 @@ const std::wstring kNoEndpoint;
 // ---------------------------------------------------------------------------
 // Meter ballistics
 // ---------------------------------------------------------------------------
+// Two-column tabs end both columns on the same line: the last card of the shorter
+// column stretches to the taller one (measured last frame; never shrinks content).
+float ColumnFit::beginLast(int col) {
+    used = ImGui::GetCursorScreenPos().y - top;
+    const float want = std::max(total[0], total[1]) - used;
+    return want > natural[col] + 1.f ? std::floor(want) : 0.f;
+}
+void ColumnFit::endLast(int col) {
+    natural[col] = ImGui::GetCursorPosY() - S(kItemSpacing) + S(kPad);
+    total[col] = used + natural[col];
+}
+
 void MeterState::update(float peakLin, float clipLin, float dt, double now) {
     const float pdb = std::max(-90.f, dsp::linToDb(peakLin));
     db = pdb >= db ? pdb : std::max(pdb, db - 26.f * dt); // 26 dB/s fall
@@ -334,16 +346,28 @@ void App::draw() {
     const float remain = wp.y + ImGui::GetWindowHeight() - ImGui::GetCursorScreenPos().y;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(kPad), S(14)));
+    // Always reserve the scrollbar gutter so every tab has the same content width;
+    // the grab is only visible when the page actually scrolls.
+    if (!pageScrolls) {
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(0, 0, 0, 0));
+    }
     ImGui::BeginChild("page", ImVec2(ImGui::GetWindowWidth(), std::max(remain, S(40))),
-                      ImGuiChildFlags_AlwaysUseWindowPadding);
+                      ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    if (!pageScrolls) ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+    // One grid for every tab: cards are kGap apart horizontally and vertically.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(S(kItemSpacing), S(kGap)));
     switch (tab) {
     case TabPerform: drawPerform(); break;
     case TabVocal: drawVocal(); break;
     case TabCalibrate: drawCalibrate(); break;
     case TabSetup: drawSetup(); break;
     }
+    ImGui::PopStyleVar();
+    pageScrolls = ImGui::GetScrollMaxY() > 0.5f;
     ImGui::EndChild();
     ImGui::End();
 }
@@ -548,7 +572,9 @@ void App::drawPerform() {
     auto& p = engine.params;
     const float avail = ImGui::GetContentRegionAvail().x;
     const float gap = S(kGap);
-    const float leftW = std::floor((avail - gap) * 0.42f);
+    BeginPageHeader(nullptr, "Low-latency vocal monitor. Sing over anything you play.", true);
+    EndPageHeader();
+    const float leftW = std::floor((avail - gap) * kColumnSplit);
     const float leftH = std::max(perfRightH, S(420));
 
     ImGui::BeginGroup();
@@ -677,24 +703,20 @@ void App::drawVocal() {
     static const char* const kModesUi[] = {"Vocal Chain", "Classic Chain"};
     const bool vocalNow = bypassed ? snap.vocal : p.vocalOn.load(kRelaxed);
     int mode = vocalNow ? 0 : 1;
-    const float segH = ImGui::GetFrameHeight() + S(4);
-    const float rowY = ImGui::GetCursorPosY();
+    BeginPageHeader("Vocal Chain", mode == 0 ? "Zero lookahead: every stage runs sample by sample."
+                                             : "Gate, EQ and compressor. Voice Boost is on Perform.");
+    const float segH = S(34);
+    PageHeaderSlot(SegmentedControlWidth(kModesUi, 2), segH);
     if (SegmentedControl("chainmode", kModesUi, 2, &mode, segH)) {
         clearBypass();
         p.vocalOn.store(mode == 0);
     }
-    ImGui::SameLine(0, S(14));
     if (bypassed) {
-        ImGui::SetCursorPosY(rowY + (segH - (F().header->FontSize + S(6))) * 0.5f);
-        Chip("BYPASSED - PRESS B TO RESTORE", Col(kWarm));
-    } else {
-        ImGui::SetCursorPosY(rowY + (segH - ImGui::GetTextLineHeight()) * 0.5f);
-        ImGui::PushStyleColor(ImGuiCol_Text, Rgbv(kText2));
-        ImGui::TextUnformatted(mode == 0 ? "Zero lookahead: every stage runs sample by sample."
-                                         : "Gate, EQ and compressor. Voice Boost is on Perform.");
-        ImGui::PopStyleColor();
+        static const char kBy[] = "BYPASSED - PRESS B TO RESTORE";
+        PageHeaderSlot(ChipWidth(kBy), ImGui::GetTextLineHeight());
+        Chip(kBy, Col(kWarm));
     }
-    ImGui::SetCursorPosY(rowY + segH + ImGui::GetStyle().ItemSpacing.y + S(4));
+    EndPageHeader();
 
     drawFlowStrip();
     drawEqCard();
@@ -803,8 +825,10 @@ void App::drawVocalCards() {
     auto& p = engine.params;
     const dsp::VocalSettings& b = baseline;
     const float avail = ImGui::GetContentRegionAvail().x, gap = S(kGap);
-    const float colW = std::floor((avail - gap) * 0.5f);
+    const float colW = std::floor((avail - gap) * kColumnSplit);
     SetSliderLabelWidth(S(142));
+    ColumnFit& fit = fits[TabVocal];
+    fit.top = ImGui::GetCursorScreenPos().y;
 
     ImGui::BeginGroup();
     BeginCard("cleanup", "Clean-up", ImVec2(colW, 0));
@@ -815,13 +839,14 @@ void App::drawVocalCards() {
     ProSlider("Side-chain HPF", p.vScHpfHz, 60.f, 200.f, b.scHpfHz, "%.0f Hz", 0,
               "Both compressors listen through this high-pass so desk bumps and plosives don't pump the gain.");
     EndCard();
-    BeginCard("dyneq", "Dynamic EQ", ImVec2(colW, 0));
+    BeginCard("dyneq", "Dynamic EQ", ImVec2(colW, fit.beginLast(0)));
     ProSlider("Mud freq", p.vMudHz, 200.f, 350.f, b.mudHz, "%.0f Hz");
     ProSlider("Mud threshold", p.vMudThreshDb, -70.f, -10.f, b.mudThreshDb, "%.0f dB");
     ProSlider("Mud max cut", p.vMudMaxCutDb, 0.f, 12.f, b.mudMaxCutDb, "%.1f dB");
     ProSlider("Ess freq", p.vSibHz, 5500.f, 8000.f, b.sibHz, "%.0f Hz");
     ProSlider("Ess threshold", p.vSibThreshDb, -70.f, -10.f, b.sibThreshDb, "%.0f dB");
     ProSlider("Ess max cut", p.vSibMaxCutDb, 0.f, 12.f, b.sibMaxCutDb, "%.1f dB");
+    fit.endLast(0);
     EndCard();
     ImGui::EndGroup();
 
@@ -835,7 +860,7 @@ void App::drawVocalCards() {
     ProSlider("Leveler ratio", p.vC1Ratio, 1.f, 8.f, b.c1Ratio, "%.1f : 1");
     ProSlider("Leveler mix", p.vC1Mix, 0.f, 1.f, b.c1Mix, "%.2f");
     EndCard();
-    BeginCard("output", "Peak & Output", ImVec2(0, 0));
+    BeginCard("output", "Peak & Output", ImVec2(0, fit.beginLast(1)));
     ProSlider("Peak threshold", p.vC2ThreshDb, -40.f, 0.f, b.c2ThreshDb, "%.0f dB");
     ProSlider("Peak ratio", p.vC2Ratio, 2.f, 20.f, b.c2Ratio, "%.1f : 1");
     ProSlider("Makeup", p.vMakeupDb, 0.f, 36.f, b.makeupDb, "%+.1f dB");
@@ -843,6 +868,7 @@ void App::drawVocalCards() {
     ImGui::BeginDisabled(!p.vClipOn.load(kRelaxed));
     ProSlider("Clipper knee", p.vClipKneeDb, -12.f, -1.f, b.clipKneeDb, "%.1f dB");
     ImGui::EndDisabled();
+    fit.endLast(1);
     EndCard();
     ImGui::EndGroup();
     SetSliderLabelWidth(0.f);
@@ -852,8 +878,10 @@ void App::drawClassicCards() {
     auto& p = engine.params;
     auto& m = engine.meters;
     const float avail = ImGui::GetContentRegionAvail().x, gap = S(kGap);
-    const float colW = std::floor((avail - gap) * 0.5f);
+    const float colW = std::floor((avail - gap) * kColumnSplit);
     SetSliderLabelWidth(S(120));
+    ColumnFit& fit = classicFit;
+    fit.top = ImGui::GetCursorScreenPos().y;
     auto headerToggle = [](const char* id, std::atomic<bool>& a) {
         bool v = a.load(kRelaxed);
         if (CardHeaderToggle(id, &v)) a.store(v, kRelaxed);
@@ -873,7 +901,7 @@ void App::drawClassicCards() {
         }
     }
     EndCard();
-    BeginCard("comp", "Compressor", ImVec2(colW, 0));
+    BeginCard("comp", "Compressor", ImVec2(colW, fit.beginLast(0)));
     {
         const bool on = headerToggle("##compon", p.compOn);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, on ? 1.f : 0.5f);
@@ -883,12 +911,13 @@ void App::drawClassicCards() {
         GainReductionBar("Gain Reduction", on ? compShown : 0.f);
         ImGui::PopStyleVar();
     }
+    fit.endLast(0);
     EndCard();
     ImGui::EndGroup();
 
     ImGui::SameLine(0, gap);
     ImGui::BeginGroup();
-    BeginCard("eq", "EQ", ImVec2(0, 0));
+    BeginCard("eq", "EQ", ImVec2(0, fit.beginLast(1)));
     {
         const bool on = headerToggle("##eqon", p.eqOn);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, on ? 1.f : 0.5f);
@@ -899,6 +928,7 @@ void App::drawClassicCards() {
         ProSlider("Air (8 kHz)", p.eqHighDb, -12.f, 12.f, 0.f, "%+.1f dB");
         ImGui::PopStyleVar();
     }
+    fit.endLast(1);
     EndCard();
     ImGui::EndGroup();
     SetSliderLabelWidth(0.f);
@@ -909,33 +939,26 @@ void App::drawClassicCards() {
 // ---------------------------------------------------------------------------
 void App::drawCalibrate() {
     const bool running = engine.running();
-    BeginCard("calintro", "Calibrate to your voice and room");
-    {
-        if (micLevel.ok) {
-            char v[48];
-            std::snprintf(v, sizeof v, "%.0f%%  (%+.1f dB)", (double)(micLevel.scalar * 100.f), (double)micLevel.db);
-            CardHeaderNote(v, Col(kText2));
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, Rgbv(kText2));
-        ImGui::TextWrapped("Mic 5-10 cm away, headphones on. Record the three takes below (5 s each), then Analyze & "
-                           "Apply: the Windows mic level and every vocal-chain setting are tuned to your voice and "
-                           "saved next to the exe.");
-        if (!micLevel.ok && !engine.exclusive())
-            ImGui::TextWrapped("Use the WASAPI Low Latency driver (Setup) so calibration can also set the Windows mic "
-                               "level.");
-        ImGui::PopStyleColor();
+    BeginPageHeader("Calibrate", !micLevel.ok && !engine.exclusive()
+                                     ? "Use the WASAPI Low Latency driver (Setup) so the Windows mic level can be set too."
+                                     : "Mic 5\xE2\x80\x93" "10 cm away, headphones on. Record three 5 s takes, then Analyze & Apply.");
+    if (micLevel.ok) {
+        char v[32];
+        std::snprintf(v, sizeof v, "%.0f%%  %+.1f dB", (double)(micLevel.scalar * 100.f), (double)micLevel.db);
+        PageHeaderSlot(TelemetryPillWidth("MIC LEVEL", v), S(28));
+        TelemetryPill("##miclevel", "MIC LEVEL", v, 0, false);
+        Tooltip("Windows input level for this mic. Calibration sets it so your loudest belt peaks at -6 to -3 dB.");
     }
-    EndCard();
+    EndPageHeader();
 
     // ---- 3-step wizard ----
-    const ImGuiStyle& st = ImGui::GetStyle();
     const float avail = ImGui::GetContentRegionAvail().x;
     const float conn = S(28);
     const float stepW = std::floor((avail - 2 * conn) / 3.f);
     const float lineH = ImGui::GetTextLineHeight();
     const float btnH = S(34);
-    const float stepH = std::ceil(2 * S(kPad) + S(26) + st.ItemSpacing.y + 2 * lineH + st.ItemSpacing.y + S(6) +
-                                  st.ItemSpacing.y + btnH + S(6));
+    const float is = S(kItemSpacing); // spacing inside the step cards
+    const float stepH = std::ceil(2 * S(kPad) + S(26) + is + 2 * lineH + is + S(6) + is + btnH + S(6));
     int nextStep = -1;
     for (int t = 0; t < 3 && nextStep < 0; ++t) if (takes[t].empty()) nextStep = t;
 
@@ -981,7 +1004,7 @@ void App::drawCalibrate() {
         ImGui::PopStyleColor();
 
         // Progress + button pinned to the bottom of the card.
-        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - S(kPad) - btnH - st.ItemSpacing.y - S(6));
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - S(kPad) - btnH - S(kItemSpacing) - S(6));
         const ImVec2 pb = ImGui::GetCursorScreenPos();
         const float prog = rec ? std::max(0.f, engine.recordingProgress()) : done ? 1.f : 0.f;
         dl->AddRectFilled(pb, ImVec2(pb.x + w, pb.y + S(6)), Col(kWell), S(3));
@@ -1165,12 +1188,20 @@ void App::drawSetup() {
     auto& p = engine.params;
     const bool running = engine.running();
     const float avail = ImGui::GetContentRegionAvail().x, gap = S(kGap);
-    const float leftW = std::floor((avail - gap) * 0.56f);
     const float lw = S(124);
+    BeginPageHeader("Setup", "Pick your devices and driver, then measure the real round trip.");
+    if (running) {
+        static const char kStop[] = "STOP AUDIO TO CHANGE DEVICES";
+        PageHeaderSlot(ChipWidth(kStop), ImGui::GetTextLineHeight());
+        Chip(kStop, Col(kWarm));
+    }
+    EndPageHeader();
+    const float leftW = std::floor((avail - gap) * kColumnSplit);
+    ColumnFit& fit = fits[TabSetup];
+    fit.top = ImGui::GetCursorScreenPos().y;
 
     ImGui::BeginGroup();
-    BeginCard("device", "Audio Device & Engine", ImVec2(leftW, 0));
-    if (running) CardHeaderNote("Stop audio to change devices", Col(kWarm));
+    BeginCard("device", "Audio Device & Engine", ImVec2(leftW, fit.beginLast(0)));
     ImGui::BeginDisabled(running);
     FormLabel("Driver", lw);
     if (ImGui::BeginCombo("##driver", drivers[driverIdx].name.c_str())) {
@@ -1283,6 +1314,7 @@ void App::drawSetup() {
                   "against crackles.");
         SetSliderLabelWidth(0.f);
     }
+    fit.endLast(0);
     EndCard();
     ImGui::EndGroup();
 
@@ -1328,7 +1360,7 @@ void App::drawSetup() {
     }
     EndCard();
 
-    BeginCard("stream", "Live Stream");
+    BeginCard("stream", "Live Stream", ImVec2(0, fit.beginLast(1)));
     if (!running) {
         ImGui::PushStyleColor(ImGuiCol_Text, Rgbv(kMuted));
         ImGui::TextWrapped("Start audio to see live stream details.");
@@ -1374,6 +1406,7 @@ void App::drawSetup() {
                       (double)(100.f * engine.meters.cpuPeak.load(kRelaxed)));
         KeyValue("DSP load", v);
     }
+    fit.endLast(1);
     EndCard();
     ImGui::EndGroup();
 }

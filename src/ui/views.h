@@ -15,6 +15,14 @@
 namespace ui {
 
 // Ballistics for one meter: smooth fall, peak hold, clip latch.
+struct ColumnFit {
+    float top = 0.f, used = 0.f;
+    float natural[2] = {0.f, 0.f}; // content height of each column's last card
+    float total[2] = {0.f, 0.f};   // each column's natural height
+    float beginLast(int col);      // height for the column's last card (0 = fit content)
+    void endLast(int col);         // call inside that card, just before EndCard()
+};
+
 struct MeterState {
     float db = -90.f, holdDb = -90.f;
     double holdTime = 0.0;
@@ -98,6 +106,9 @@ private:
     widgets::PitchHistory pitchHistory;
     int graphMode = 0; // 0 = Level, 1 = Pitch
     float perfRightH = 0.f; // right column height last frame (left card matches it)
+    ColumnFit fits[4];      // per tab
+    ColumnFit classicFit;   // Classic Chain cards on the Vocal tab
+    bool pageScrolls = false;
 
     // bypass (UI-side: switches the existing stage flags off and back on)
     bool bypassed = false;
