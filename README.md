@@ -43,7 +43,7 @@ Every stage runs sample by sample, so none of them adds delay.
 **Music level.** Turns other apps down in the Windows mixer so your voice sits on top of the backing track.
 
 </td>
-<td width="50%" valign="top"><img src="docs/screenshots/pitch.gif" alt="Live pitch tracking while singing"></td>
+<td width="50%" valign="top"><img src="docs/screenshots/pitch.webp" alt="Live pitch tracking while singing"></td>
 </tr>
 </table>
 
